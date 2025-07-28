@@ -57,20 +57,26 @@ type TypesenseConfig = {
   port: number;
   protocol: 'http' | 'https';
   apiKey: string;
+  path?: string;
 };
 
 let typesenseConfig: TypesenseConfig;
 
 let typesenseClient: TypesenseModule.Client;
 function initTypesenseClient(config: TypesenseConfig): TypesenseModule.Client {
+  const nodeConfig: any = {
+    host: config.host,
+    port: config.port,
+    protocol: config.protocol
+  };
+  
+  // Add path if specified
+  if (config.path) {
+    nodeConfig.path = config.path;
+  }
+  
   return new TypesenseModule.Client({
-    nodes: [
-      {
-        host: config.host,
-        port: config.port,
-        protocol: config.protocol
-      }
-    ],
+    nodes: [nodeConfig],
     apiKey: config.apiKey,
     connectionTimeoutSeconds: 5
   });
@@ -82,7 +88,8 @@ function parseArgs(): TypesenseConfig {
     host: 'localhost',
     port: 8108,
     protocol: 'http',
-    apiKey: ''
+    apiKey: '',
+    path: undefined
   };
 
   for (let i = 0; i < args.length; i++) {
@@ -98,6 +105,8 @@ function parseArgs(): TypesenseConfig {
       }
     } else if (arg === '--api-key' && i + 1 < args.length) {
       config.apiKey = args[++i];
+    } else if (arg === '--path' && i + 1 < args.length) {
+      config.path = args[++i];
     }
   }
 
@@ -148,7 +157,13 @@ async function fetchTypesenseCollections(): Promise<TypesenseCollection[]> {
 server.setRequestHandler(ListResourcesRequestSchema, async (request) => {
   logger.log('Received list resources request: ' + JSON.stringify(request));
 
-  logger.log(`Connecting to Typesense at ${typesenseConfig.protocol}://${typesenseConfig.host}:${typesenseConfig.port}`);
+  // Ensure TypeSense client is initialized
+  if (!typesenseClient || !typesenseConfig) {
+    throw new Error("TypeSense client is not initialized. Server may not be fully started.");
+  }
+
+  const pathInfo = typesenseConfig.path ? ` with path ${typesenseConfig.path}` : '';
+  logger.log(`Connecting to Typesense at ${typesenseConfig.protocol}://${typesenseConfig.host}:${typesenseConfig.port}${pathInfo}`);
 
   try {
     const collections = await fetchTypesenseCollections();
@@ -179,6 +194,11 @@ server.setRequestHandler(ListResourcesRequestSchema, async (request) => {
  */
 server.setRequestHandler(ReadResourceRequestSchema, async (request) => {
   logger.log('Received read resource request: ' + JSON.stringify(request));
+  
+  // Ensure TypeSense client is initialized
+  if (!typesenseClient || !typesenseConfig) {
+    throw new Error("TypeSense client is not initialized. Server may not be fully started.");
+  }
   
   try {
     const url = new URL(request.params.uri);
@@ -439,6 +459,11 @@ server.setRequestHandler(ListPromptsRequestSchema, async () => {
  */
 server.setRequestHandler(GetPromptRequestSchema, async (request) => {
   logger.log('Received get prompt request: ' + JSON.stringify(request));
+  
+  // Ensure TypeSense client is initialized
+  if (!typesenseClient || !typesenseConfig) {
+    throw new Error("TypeSense client is not initialized. Server may not be fully started.");
+  }
   
   const promptName = request.params.name;
   if (!["analyze_collection", "search_suggestions"].includes(promptName)) {

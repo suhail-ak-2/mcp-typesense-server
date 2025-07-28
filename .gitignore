@@ -31,4 +31,5 @@ yarn-error.log*
 
 # Misc
 .cache/
-coverage/ 
+coverage/
+bun.lock
