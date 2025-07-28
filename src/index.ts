@@ -57,20 +57,22 @@ type TypesenseConfig = {
   port: number;
   protocol: 'http' | 'https';
   apiKey: string;
+  path?: string;
 };
 
 let typesenseConfig: TypesenseConfig;
 
 let typesenseClient: TypesenseModule.Client;
 function initTypesenseClient(config: TypesenseConfig): TypesenseModule.Client {
+  const nodeConfig: any = {
+    host: config.host,
+    port: config.port,
+    protocol: config.protocol,
+    path: config.path
+  };
+  
   return new TypesenseModule.Client({
-    nodes: [
-      {
-        host: config.host,
-        port: config.port,
-        protocol: config.protocol
-      }
-    ],
+    nodes: [nodeConfig],
     apiKey: config.apiKey,
     connectionTimeoutSeconds: 5
   });
@@ -82,7 +84,8 @@ function parseArgs(): TypesenseConfig {
     host: 'localhost',
     port: 8108,
     protocol: 'http',
-    apiKey: ''
+    apiKey: '',
+    path: undefined
   };
 
   for (let i = 0; i < args.length; i++) {
@@ -98,6 +101,8 @@ function parseArgs(): TypesenseConfig {
       }
     } else if (arg === '--api-key' && i + 1 < args.length) {
       config.apiKey = args[++i];
+    } else if (arg === '--path' && i + 1 < args.length) {
+      config.path = args[++i];
     }
   }
 
@@ -148,7 +153,13 @@ async function fetchTypesenseCollections(): Promise<TypesenseCollection[]> {
 server.setRequestHandler(ListResourcesRequestSchema, async (request) => {
   logger.log('Received list resources request: ' + JSON.stringify(request));
 
-  logger.log(`Connecting to Typesense at ${typesenseConfig.protocol}://${typesenseConfig.host}:${typesenseConfig.port}`);
+  // Ensure TypeSense client is initialized
+  if (!typesenseClient || !typesenseConfig) {
+    throw new Error("TypeSense client is not initialized. Server may not be fully started.");
+  }
+
+  const pathInfo = typesenseConfig.path ? ` with path ${typesenseConfig.path}` : '';
+  logger.log(`Connecting to Typesense at ${typesenseConfig.protocol}://${typesenseConfig.host}:${typesenseConfig.port}${pathInfo}`);
 
   try {
     const collections = await fetchTypesenseCollections();
@@ -179,18 +190,23 @@ server.setRequestHandler(ListResourcesRequestSchema, async (request) => {
  */
 server.setRequestHandler(ReadResourceRequestSchema, async (request) => {
   logger.log('Received read resource request: ' + JSON.stringify(request));
-  
+
+  // Ensure TypeSense client is initialized
+  if (!typesenseClient || !typesenseConfig) {
+    throw new Error("TypeSense client is not initialized. Server may not be fully started.");
+  }
+
   try {
     const url = new URL(request.params.uri);
     const collectionName = url.pathname.replace(/^\/collections\//, "");
-    
+
     if (!collectionName) {
       throw new Error("Invalid collection URI format. Expected: typesense://collections/{collectionName}");
     }
-    
+
     // Get collection schema
     const collectionSchema = await typesenseClient.collections(collectionName).retrieve();
-    
+
     // Get a sample document to infer structure
     let sampleDocument = null;
     try {
@@ -198,14 +214,14 @@ server.setRequestHandler(ReadResourceRequestSchema, async (request) => {
         q: '*',
         per_page: 1
       });
-      
+
       if (searchResult.hits && searchResult.hits.length > 0) {
         sampleDocument = searchResult.hits[0].document;
       }
     } catch (err) {
       logger.log(`No sample document found for collection ${collectionName}`);
     }
-    
+
     // Build schema information
     const schema = {
       type: "collection",
@@ -213,7 +229,7 @@ server.setRequestHandler(ReadResourceRequestSchema, async (request) => {
       fields: collectionSchema.fields || [],
       sample: sampleDocument
     };
-    
+
     return {
       contents: [{
         uri: request.params.uri,
@@ -303,7 +319,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
 });
 server.setRequestHandler(CallToolRequestSchema, async (request) => {
   logger.log('Received call tool request: ' + JSON.stringify(request));
-  
+
   // Ensure TypeSense client is initialized
   if (!typesenseClient) {
     if (!typesenseConfig) {
@@ -311,7 +327,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     }
     typesenseClient = initTypesenseClient(typesenseConfig);
   }
-  
+
   switch (request.params.name) {
     case "typesense_query": {
       const { query = "", collection = "", query_by = "", filter_by = "", sort_by = "", limit = 10, exclude_fields = [] } = request.params.arguments || {};
@@ -319,7 +335,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       if (!query || !collection || !query_by) {
         throw new Error("Missing required parameters: 'query', 'collection', or 'query_by'");
       }
-      
+
       try {
         // Construct TypeSense search query
         const searchParams = {
@@ -346,14 +362,14 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         throw new Error(`Failed to query TypeSense collection '${collection}': Unknown error`);
       }
     }
-    
+
     case "typesense_get_document": {
       const { collection = "", document_id = "" } = request.params.arguments || {};
       // Validate required parameters
       if (!collection || !document_id) {
         throw new Error("Missing required parameters: 'collection' or 'document_id'");
       }
-      
+
       try {
         // Get document by ID
         const document = await typesenseClient.collections(collection as string).documents(document_id as string).retrieve();
@@ -370,14 +386,14 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         throw new Error(`Failed to retrieve document '${document_id}' from collection '${collection}': Unknown error`);
       }
     }
-    
+
     case "typesense_collection_stats": {
       const { collection = "" } = request.params.arguments || {};
       // Validate required parameters
       if (!collection) {
         throw new Error("Missing required parameter: 'collection'");
       }
-      
+
       try {
         // Get collection
         const collectionData = await typesenseClient.collections(collection as string).retrieve();
@@ -394,7 +410,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         throw new Error(`Failed to get stats for collection '${collection}': Unknown error`);
       }
     }
-    
+
     default:
       throw new Error(`Unknown tool: ${request.params.name}`);
   }
@@ -439,7 +455,12 @@ server.setRequestHandler(ListPromptsRequestSchema, async () => {
  */
 server.setRequestHandler(GetPromptRequestSchema, async (request) => {
   logger.log('Received get prompt request: ' + JSON.stringify(request));
-  
+
+  // Ensure TypeSense client is initialized
+  if (!typesenseClient || !typesenseConfig) {
+    throw new Error("TypeSense client is not initialized. Server may not be fully started.");
+  }
+
   const promptName = request.params.name;
   if (!["analyze_collection", "search_suggestions"].includes(promptName)) {
     throw new Error(`Unknown prompt: ${promptName}`);
@@ -453,7 +474,7 @@ server.setRequestHandler(GetPromptRequestSchema, async (request) => {
   try {
     // Get collection information
     const collection = await typesenseClient.collections(collectionName).retrieve();
-    
+
     // Get a sample of documents to show data distribution
     let sampleDocs: any[] = [];
     try {
@@ -461,7 +482,7 @@ server.setRequestHandler(GetPromptRequestSchema, async (request) => {
         q: '*',
         per_page: 5
       });
-      
+
       if (searchResult.hits && searchResult.hits.length > 0) {
         sampleDocs = searchResult.hits.map((hit: any) => hit.document);
       }
@@ -497,8 +518,8 @@ ${JSON.stringify(sampleDocs, null, 2)}`
           }
         ]
       };
-    } 
-    
+    }
+
     // If promptName is "search_suggestions"
     return {
       messages: [
