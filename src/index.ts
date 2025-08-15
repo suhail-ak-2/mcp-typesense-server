@@ -25,9 +25,30 @@ interface TypesenseCollection {
   [key: string]: any;
 }
 
-const logFile = path.join(os.tmpdir(), 'typesense-mcp.log');
+function resolveLogFilePath(): string {
+  // Priority: CLI flag --log-file <path> -> ENV TYPESENSE_MCP_LOG_FILE -> default os.tmpdir()
+  try {
+    const args = process.argv.slice(2);
+    const idx = args.indexOf('--log-file');
+    if (idx !== -1 && idx + 1 < args.length) {
+      const p = args[idx + 1];
+      try { fs.mkdirSync(path.dirname(p), { recursive: true }); } catch {}
+      return p;
+    }
+  } catch {}
 
-fs.writeFileSync(logFile, `[INFO] ${new Date().toISOString()} - Starting Typesense MCP Server...\n`);
+  const envPath = process.env.TYPESENSE_MCP_LOG_FILE;
+  if (envPath && envPath.length > 0) {
+    try { fs.mkdirSync(path.dirname(envPath), { recursive: true }); } catch {}
+    return envPath;
+  }
+
+  return path.join(os.tmpdir(), 'typesense-mcp.log');
+}
+
+const logFile = resolveLogFilePath();
+
+fs.writeFileSync(logFile, `[INFO] ${new Date().toISOString()} - Starting Typesense MCP Server... (log: ${logFile})\n`);
 
 
 console.log = (...args) => {
@@ -261,7 +282,33 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
               "type": "integer",
               "description": "The maximum number of results to return.",
               "default": 10
-            }
+            },
+            "query_by_weights": { "type": "string", "description": "Comma-separated weights for query_by fields." },
+            "page": { "type": "integer", "description": "Page number for pagination." },
+            "per_page": { "type": "integer", "description": "Results per page (overrides 'limit' if provided)." },
+            "include_fields": { "type": "string", "description": "Comma-separated list of fields to include in results." },
+            "exclude_fields": { "type": "string", "description": "Comma-separated list of fields to exclude from results." },
+            "highlight_fields": { "type": "string", "description": "Fields to highlight." },
+            "highlight_full_fields": { "type": "string", "description": "Full-text fields to highlight." },
+            "highlight_affix_num_tokens": { "type": "integer", "description": "Number of context tokens around highlights." },
+            "snippet_threshold": { "type": "integer", "description": "Minimum number of tokens before snippets are generated." },
+            "prioritize_exact_match": { "type": "boolean", "description": "Boost exact matches." },
+            "prioritize_token_position": { "type": "boolean", "description": "Boost early token positions." },
+            "prefix": { "type": "boolean", "description": "Enable/disable prefix matching." },
+            "query_operator": { "type": "string", "description": "Logical operator for multi-term queries ('and'|'or')." },
+            "num_typos": { "type": "integer", "description": "Allowed number of typos." },
+            "drop_tokens_threshold": { "type": "integer", "description": "Threshold for dropping tokens in long queries." },
+            "drop_tokens_mode": { "type": "string", "description": "Which side(s) to drop tokens from." },
+            "split_join_tokens": { "type": "string", "description": "Token split/join behavior." },
+            "exhaustive_search": { "type": "boolean", "description": "Run exhaustive search." },
+            "search_cutoff_ms": { "type": "integer", "description": "Abort search after this many ms." },
+            "facet_by": { "type": "string", "description": "Facet fields." },
+            "max_facet_values": { "type": "integer", "description": "Max facet values to return." },
+            "group_by": { "type": "string", "description": "Group results by fields." },
+            "group_limit": { "type": "integer", "description": "Max results per group." },
+            "validate_field_names": { "type": "boolean", "description": "Validate field names in params." },
+            "vector_query": { "type": "string", "description": "Vector query for hybrid search, e.g., 'embedding:([], alpha: 0.5)'." },
+            "rerank_hybrid_matches": { "type": "boolean", "description": "Rerank combined keyword+vector matches." }
           },
           "required": ["query", "collection", "query_by"]
         }
@@ -314,7 +361,8 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
   
   switch (request.params.name) {
     case "typesense_query": {
-      const { query = "", collection = "", query_by = "", filter_by = "", sort_by = "", limit = 10, exclude_fields = [] } = request.params.arguments || {};
+      const args: Record<string, any> = request.params.arguments || {};
+      const { query = "", collection = "", query_by = "" } = args;
       // Validate required parameters
       if (!query || !collection || !query_by) {
         throw new Error("Missing required parameters: 'query', 'collection', or 'query_by'");
@@ -322,21 +370,43 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
       
       try {
         // Construct TypeSense search query
-        const searchParams = {
-          q: query as string,
-          query_by: query_by as string,
-          filter_by: filter_by as string,
-          sort_by: sort_by as string,
-          per_page: limit as number,
-          prefix: false,
-          exclude_fields: ['embedding'],
-        };
+        const searchParams: Record<string, any> = { q: query as string, query_by: query_by as string };
+
+        // Map limit -> per_page if per_page not provided
+        if (args.per_page !== undefined) {
+          searchParams.per_page = args.per_page;
+        } else if (args.limit !== undefined) {
+          searchParams.per_page = args.limit;
+        }
+
+        // Whitelist of allowed optional params to forward as-is if defined
+        const allowedKeys = [
+          'query_by_weights', 'filter_by', 'sort_by', 'page', 'include_fields', 'exclude_fields',
+          'highlight_fields', 'highlight_full_fields', 'highlight_affix_num_tokens', 'snippet_threshold',
+          'prioritize_exact_match', 'prioritize_token_position', 'prefix', 'query_operator', 'num_typos',
+          'drop_tokens_threshold', 'drop_tokens_mode', 'split_join_tokens', 'exhaustive_search',
+          'search_cutoff_ms', 'facet_by', 'max_facet_values', 'group_by', 'group_limit',
+          'validate_field_names', 'vector_query', 'rerank_hybrid_matches'
+        ];
+
+        for (const key of allowedKeys) {
+          const val = args[key];
+          if (val !== undefined && val !== "") {
+            searchParams[key] = val;
+          }
+        }
+
+        // Default exclude_fields to embedding if not explicitly provided
+        if (searchParams.exclude_fields === undefined) {
+          searchParams.exclude_fields = 'embedding';
+        }
+
         // Execute TypeSense search
         const response = await typesenseClient.collections(collection as string).documents().search(searchParams);
         return {
           content: [{
             type: "text",
-            text: JSON.stringify(response.hits, null, 2)
+            text: JSON.stringify(response, null, 2)
           }]
         };
       } catch (error) {
