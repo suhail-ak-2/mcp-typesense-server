@@ -103,7 +103,7 @@ On Windows: `%APPDATA%/Claude/claude_desktop_config.json`
         "--protocol", "http",
         "--api-key", "your-api-key"
       ]
-    },
+    }
   }
 }
 ```
@@ -136,6 +136,109 @@ The server provides templates for:
 - **typesense_search** - Template for constructing Typesense search queries
 - **typesense_collection** - Template for viewing Typesense collection details
 
+## Prerequisites and Server/Indexing Requirements
+
+This MCP server forwards queries to your Typesense cluster but does not manage collection schemas or indexing. For hybrid/semantic features to work as shown in examples, ensure the following:
+
+- **Embedding field for hybrid search**
+  - If you use `query_by: "...,embedding"` or `rerank_hybrid_matches: true`, your collection schema must include a vector field (for example, `embedding: float[]`) populated at index time. If you do not maintain such a field, remove `embedding` from `query_by`.
+
+- **Server-side embeddings (index-time)**
+  - If you rely on Typesense to compute embeddings during indexing, configure the server with embeddings enabled and a compatible model. Example field snippet (illustrative only):
+  ```json
+  {
+    "name": "embedding",
+    "type": "float[]",
+    "embed": {
+      "from": ["content"],
+      "model_config": {
+        "model_name": "ts/all-MiniLM-L12-v2",
+        "model_path": "/path/to/models/all-MiniLM-L12-v2"
+      }
+    }
+  }
+  ```
+  - Ensure the vector dimension matches the model and that the server process can read the model files.
+
+- **Vector query (optional)**
+  - The placeholder form `vector_query: "embedding:([], alpha: 0.5)"` requires server-side query-time embedding support. If not enabled, pass an explicit vector array (same dimensionality as the field) or stick to hybrid via `query_by: "...,embedding"`.
+
+- **Collection and fields in examples**
+  - Examples use `collection: "documents"` and `query_by: "file_name,content,embedding"`. Adjust to match your schema if your field names differ.
+
+- **Default field projection**
+  - This server defaults to `exclude_fields: "embedding"` to reduce payload size. Override with `exclude_fields`/`include_fields` when you need vectors or specific fields returned.
+
+- **Indexing is external**
+  - This server does not index documents. Create and populate collections outside of the MCP server using your preferred pipeline.
+
+- **API credentials**
+  - Provide your Typesense API key via `--api-key` or environment variables. Avoid committing secrets.
+
+## Querying and Hybrid Search
+
+The `typesense_query` tool accepts common Typesense parameters (snake_case) for keyword, semantic, and hybrid search.
+
+- Required: `query`, `collection`, `query_by`
+- Common options: `query_by_weights`, `filter_by`, `sort_by`, `page`, `per_page` (or `limit`), `include_fields`, `exclude_fields`, `highlight_fields`, `highlight_full_fields`, `highlight_affix_num_tokens`, `prioritize_exact_match`, `prefix`, `query_operator`, `num_typos`, `drop_tokens_threshold`, `drop_tokens_mode`, `split_join_tokens`, `facet_by`, `max_facet_values`, `group_by`, `group_limit`, `exhaustive_search`, `search_cutoff_ms`, `validate_field_names`
+- Hybrid options: `vector_query` (e.g., `embedding:([], alpha: 0.5)`), `rerank_hybrid_matches`
+
+Notes
+- If `exclude_fields` is not provided, the server defaults it to `embedding` to reduce payload size. Override by explicitly setting `exclude_fields`.
+- Use `include_fields` to allowlist fields you want returned.
+
+Example: keyword search with field allowlisting
+```json
+{
+  "name": "typesense_query",
+  "arguments": {
+    "collection": "documents",
+    "query": "logger",
+    "query_by": "file_name,content",
+    "include_fields": "title,headings,file_name,content,product,short_summary,section_title,section_level,section_index,headings_path,anchor,version,module,doc_source",
+    "exclude_fields": "embedding",
+    "limit": 10
+  }
+}
+```
+
+Hybrid option 1: auto‑embedding (simplest)
+```json
+{
+  "name": "typesense_query",
+  "arguments": {
+    "collection": "documents",
+    "query": "lorem ipsum logging",
+    "query_by": "file_name,content,embedding",
+    "query_by_weights": "3,1,1",
+    "rerank_hybrid_matches": true,
+    "drop_tokens_threshold": 0,
+    "include_fields": "title,headings,file_name,content,product,short_summary,section_title,section_level,section_index,headings_path,anchor,version,module,doc_source",
+    "exclude_fields": "embedding",
+    "limit": 20
+  }
+}
+```
+
+Hybrid option 2: vector_query with alpha control
+```json
+{
+  "name": "typesense_query",
+  "arguments": {
+    "collection": "documents",
+    "query": "lorem ipsum logging",
+    "query_by": "file_name,content",
+    "query_by_weights": "3,1",
+    "vector_query": "embedding:([], alpha: 0.5)",
+    "rerank_hybrid_matches": true,
+    "drop_tokens_threshold": 0,
+    "include_fields": "title,headings,file_name,content,product,short_summary,section_title,section_level,section_index,headings_path,anchor,version,module,doc_source",
+    "exclude_fields": "embedding",
+    "limit": 20
+  }
+}
+```
+
 ## Usage with Claude Desktop
 
 To use this server with the Claude Desktop app, add the following configuration to the "mcpServers" section of your `claude_desktop_config.json`:
@@ -160,12 +263,43 @@ To use this server with the Claude Desktop app, add the following configuration 
 
 ## Logging
 
-The server logs information to a file located at:
-```
-/tmp/typesense-mcp.log
-```
+The server writes logs to a file. You can configure the path:
 
-This log contains detailed information about server operations, requests, and any errors that occur.
+- CLI flag (highest precedence): `--log-file <path>`
+- Environment variable: `TYPESENSE_MCP_LOG_FILE=<path>`
+- Default: `<os.tmpdir()>/typesense-mcp.log` (on macOS this is typically under `/var/folders/.../T/`)
+
+Examples
+- CLI:
+  ```bash
+  npx typesense-mcp-server --host 0.0.0.0 --port 8108 --protocol http --api-key 12345 \
+    --log-file /tmp/typesense-mcp.log
+  ```
+- Env var:
+  ```bash
+  TYPESENSE_MCP_LOG_FILE=/tmp/typesense-mcp.log npx typesense-mcp-server --host 0.0.0.0 --port 8108 --protocol http --api-key 12345
+  ```
+- Claude Desktop (optional arg):
+  ```json
+  {
+    "mcpServers": {
+      "typesense": {
+        "command": "npx",
+        "args": [
+          "-y",
+          "typesense-mcp-server",
+          "--host", "your-typesense-host",
+          "--port", "8108",
+          "--protocol", "http",
+          "--api-key", "your-api-key",
+          "--log-file", "/tmp/typesense-mcp.log"
+        ]
+      }
+    }
+  }
+  ```
+
+The log contains server startup messages, tool requests, and errors. The first line also prints the absolute path to the log file being used.
 
 ## License
 
