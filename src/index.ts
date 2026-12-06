@@ -30,27 +30,18 @@ const logFile = path.join(os.tmpdir(), 'typesense-mcp.log');
 fs.writeFileSync(logFile, `[INFO] ${new Date().toISOString()} - Starting Typesense MCP Server...\n`);
 
 
-console.log = (...args) => {
-  const message = args.map(arg => typeof arg === 'object' ? JSON.stringify(arg) : arg).join(' ');
-  fs.appendFileSync(logFile, `[INFO] ${new Date().toISOString()} - ${message}\n`);
-};
-
-console.error = (...args) => {
-  const message = args.map(arg => typeof arg === 'object' ? JSON.stringify(arg) : arg).join(' ');
-  fs.appendFileSync(logFile, `[ERROR] ${new Date().toISOString()} - ${message}\n`);
-};
-
 const logger = {
   log: (message: string) => {
     fs.appendFileSync(logFile, `[INFO] ${new Date().toISOString()} - ${message}\n`);
   },
-  error: (message: string, error?: any) => {
+  error: (message: string) => {
     fs.appendFileSync(logFile, `[ERROR] ${new Date().toISOString()} - ${message}\n`);
-    if (error) {
-      fs.appendFileSync(logFile, `${error.stack || error}\n`);
-    }
   }
 };
+
+// Reserve stdout for MCP frames without persisting dependency output.
+console.log = () => logger.log('Dependency wrote a message');
+console.error = () => logger.error('Dependency reported an error');
 
 type TypesenseConfig = {
   host: string;
@@ -75,6 +66,8 @@ function initTypesenseClient(config: TypesenseConfig): TypesenseModule.Client {
     connectionTimeoutSeconds: 5
   });
 }
+
+class MissingApiKeyError extends Error {}
 
 function parseArgs(): TypesenseConfig {
   const args = process.argv.slice(2);
@@ -102,7 +95,7 @@ function parseArgs(): TypesenseConfig {
   }
 
   if (!config.apiKey) {
-    throw new Error('Typesense API key is required. Use --api-key argument.');
+    throw new MissingApiKeyError();
   }
 
   return config as TypesenseConfig;
@@ -139,16 +132,14 @@ async function fetchTypesenseCollections(): Promise<TypesenseCollection[]> {
     logger.log(`Found ${collections.length} collections`);
     return collections as TypesenseCollection[];
   } catch (error) {
-    logger.error('Error fetching collections from Typesense:', error);
+    logger.error('Error fetching collections from Typesense');
     throw error;
   }
 }
 
 // Set up the resource listing request handler
-server.setRequestHandler(ListResourcesRequestSchema, async (request) => {
-  logger.log('Received list resources request: ' + JSON.stringify(request));
-
-  logger.log(`Connecting to Typesense at ${typesenseConfig.protocol}://${typesenseConfig.host}:${typesenseConfig.port}`);
+server.setRequestHandler(ListResourcesRequestSchema, async () => {
+  logger.log('Received list resources request');
 
   try {
     const collections = await fetchTypesenseCollections();
@@ -168,7 +159,7 @@ server.setRequestHandler(ListResourcesRequestSchema, async (request) => {
     return { resources };
   } catch (error: unknown) {
     const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-    logger.error('Error handling list resources request:', error);
+    logger.error('Error handling list resources request');
     throw new Error(`Typesense error: ${errorMessage}`);
   }
 });
@@ -178,7 +169,7 @@ server.setRequestHandler(ListResourcesRequestSchema, async (request) => {
  * Takes a typesense:// URI and returns the collection info as JSON.
  */
 server.setRequestHandler(ReadResourceRequestSchema, async (request) => {
-  logger.log('Received read resource request: ' + JSON.stringify(request));
+  logger.log('Received read resource request');
   
   try {
     const url = new URL(request.params.uri);
@@ -203,7 +194,7 @@ server.setRequestHandler(ReadResourceRequestSchema, async (request) => {
         sampleDocument = searchResult.hits[0].document;
       }
     } catch (err) {
-      logger.log(`No sample document found for collection ${collectionName}`);
+      logger.log('No sample document found for requested collection');
     }
     
     // Build schema information
@@ -223,7 +214,7 @@ server.setRequestHandler(ReadResourceRequestSchema, async (request) => {
     };
   } catch (error) {
     const errorMessage = error instanceof Error ? error.message : 'Unknown error';
-    logger.error('Error handling read resource request:', error);
+    logger.error('Error handling read resource request');
     throw new Error(`Failed to read collection: ${errorMessage}`);
   }
 });
@@ -316,7 +307,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
   };
 });
 server.setRequestHandler(CallToolRequestSchema, async (request) => {
-  logger.log('Received call tool request: ' + JSON.stringify(request));
+  logger.log('Received call tool request');
   
   // Ensure TypeSense client is initialized
   if (!typesenseClient) {
@@ -448,7 +439,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
               default_sorting_field: collectionDetail.default_sorting_field
             });
           } catch (error) {
-            logger.error(`Error fetching details for collection ${col.name}:`, error);
+            logger.error('Error fetching collection details');
             // Include basic info even if detailed fetch fails
             detailedCollections.push({
               name: col.name,
@@ -518,7 +509,7 @@ server.setRequestHandler(ListPromptsRequestSchema, async () => {
  * Returns a prompt that requests analysis of a collection's structure and data.
  */
 server.setRequestHandler(GetPromptRequestSchema, async (request) => {
-  logger.log('Received get prompt request: ' + JSON.stringify(request));
+  logger.log('Received get prompt request');
   
   const promptName = request.params.name;
   if (!["analyze_collection", "search_suggestions"].includes(promptName)) {
@@ -546,7 +537,7 @@ server.setRequestHandler(GetPromptRequestSchema, async (request) => {
         sampleDocs = searchResult.hits.map((hit: any) => hit.document);
       }
     } catch (err) {
-      logger.log(`No sample documents found for collection ${collectionName}`);
+      logger.log('No sample documents found for requested collection');
     }
 
     if (promptName === "analyze_collection") {
@@ -686,16 +677,16 @@ This will return information about the collection including:
 async function main() {
   try {
     typesenseConfig = parseArgs();
-    logger.log('Typesense configuration: ' + JSON.stringify(typesenseConfig));
+    logger.log('Typesense configuration loaded');
 
     typesenseClient = initTypesenseClient(typesenseConfig);
     logger.log('Typesense client initialized');
 
     try {
-      const health = await typesenseClient.health.retrieve();
-      logger.log('Typesense connection test successful: ' + JSON.stringify(health));
-    } catch (error) {
-      logger.error('Typesense connection test failed:', error);
+      await typesenseClient.health.retrieve();
+      logger.log('Typesense connection test successful');
+    } catch {
+      logger.error('Typesense connection test failed');
     }
 
     logger.log('Connecting to stdio transport...');
@@ -705,9 +696,16 @@ async function main() {
     logger.log('MCP server connected and ready');
 
   } catch (error) {
-    logger.error('Error running MCP server:', error);
+    if (error instanceof MissingApiKeyError) {
+      logger.error('Typesense API key is required. Use --api-key argument.');
+    } else {
+      logger.error('Error running MCP server');
+    }
     process.exit(1);
   }
 }
 
-main().catch(err => logger.error('Unhandled error:', err)); 
+main().catch(() => {
+  logger.error('Unhandled server error');
+  process.exitCode = 1;
+});
